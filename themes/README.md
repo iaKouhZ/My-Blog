@@ -186,7 +186,7 @@ article .tex-block { overflow-x: auto; }   /* KaTeX 块级公式内部 nowrap */
 `.tex-block` 同样需要滚动——KaTeX 的 `.katex-display > .katex` 是
 `white-space: nowrap` 且自身不带溢出处理，不加外层滚动会直接撑破窄屏版心。
 
-#### 只写 `overflow-x: auto` 会长出假滚动条（务必按下面完整写法实现）
+#### 表格外的公式独立滚动
 
 `overflow-x: auto` 会按 CSS 规范把 `overflow-y` 从 `visible` 计算成 `auto`；
 而 KaTeX 的分式、根式、求和、积分、连乘都用**负边距 + vlist** 排版，字形墨迹
@@ -194,7 +194,7 @@ article .tex-block { overflow-x: auto; }   /* KaTeX 块级公式内部 nowrap */
 **宽度根本没超的公式也满足 `scrollHeight > clientHeight`**，长出竖向滚动条；
 竖向滚动条又会吃掉横向空间，把原本放得下的公式反过来挤成横向可滚。
 
-因此主题必须用下面这套写法（默认主题与 Argon 主题均已落地）：
+表格外的行内公式和块级公式可采用以下写法：
 
 ```css
 .tex-inline, .article-content .tex-block {
@@ -216,6 +216,21 @@ article .tex-block { overflow-x: auto; }   /* KaTeX 块级公式内部 nowrap */
 - `.tex-block` 的 `margin-block` 要写成 `calc(<原上下边距> - 0.4em)`，
   例如默认主题原为 `1.5em`，Argon 为 `1rem`。
 - 行距不受影响：实测修复前后同一段落高度逐位相同。
+
+#### 表格内的行内公式随表格滚动
+
+单元格中的分式仍可能超出上面的固定留白，例如 `$\int\dfrac{dx}{x}$` 的分母。
+窄屏下公式接近单元格宽度时，末端留白也可能触发几像素的横向滚动。
+对 `.table-wrap` 内的行内公式，默认主题开放公式盒子的溢出，让 KaTeX 字形自然绘制。
+需要横向滚动时，由 `.table-wrap` 带动公式和表格其他列一起滚动。通用公式样式之后加上：
+
+```css
+.article-content .table-wrap .tex-inline {
+    overflow: visible;
+    padding: 0;
+    margin: 0;
+}
+```
 
 表格单元格内的 `|` 只有在行内代码与 `$...$` 公式之外才是列分隔符，
 所以 `| $\exists M>0,\ |f(x)|\le M$ |` 这样的绝对值竖线可以正常书写。

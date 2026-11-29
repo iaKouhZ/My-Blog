@@ -431,6 +431,12 @@ p { margin-bottom: 1.2em; }
     margin-inline-end: -0.2em;
     vertical-align: middle;
 }
+/* 表格外层已负责横向滚动，单元格内的公式可直接保留 KaTeX 的越界字形。 */
+.article-content .table-wrap .tex-inline {
+    overflow: visible;
+    padding: 0;
+    margin: 0;
+}
 
 /* Obsidian Callout（内核 core/Markdown.php 解析 > [!type] 输出，
    标题色块用纯 CSS 绘制，不引外部图标资源） */
