@@ -7,6 +7,10 @@ defined('APP_BOOT') or exit;
 
 class Markdown
 {
+    private const INLINE_CODE_PATTERN = '/`([^`]+)`/';
+    // 被反斜线转义的美元符号属于公式内容，不能提前结束公式。
+    private const INLINE_MATH_PATTERN = '/(?<![\$\\\\])\$((?:\\\\[^\n]|[^\$\\\\\n]++)++)\$(?!\$)/';
+
     /** @var array 公式暂存 */
     private $mathBlocks = array();
 
@@ -238,12 +242,12 @@ class Markdown
         // 行内代码优先保护
         $codes = array();
         $codePrefix = '@@CBINLINE' . bin2hex(random_bytes(8)) . '_';
-        $text = preg_replace_callback('/`([^`]+)`/', function ($m) use (&$codes, $codePrefix) {
+        $text = preg_replace_callback(self::INLINE_CODE_PATTERN, function ($m) use (&$codes, $codePrefix) {
             $codes[] = '<code>' . e($m[1]) . '</code>';
             return $codePrefix . (count($codes) - 1) . '@@';
         }, $text);
 
-        $text = preg_replace_callback('/(?<![\$\\\\])\$([^\$\n]+?)\$(?!\$)/', array($this, 'stashInlineMath'), $text);
+        $text = preg_replace_callback(self::INLINE_MATH_PATTERN, array($this, 'stashInlineMath'), $text);
         $text = e($text);
 
         // 图片
@@ -488,35 +492,40 @@ class Markdown
      *
      * |x-a|、\left|…\right| 里的竖线是 TeX 语法而非列分隔符，直接 explode 会把
      * 单元格拦腰拆开：公式只剩半个 $ 对，parseInline 匹配不到，KaTeX 便无从渲染。
-     * 故先按 parseInline 相同的规则把行内代码与行内公式换成不含 | 的占位符，
-     * 切分后再还原。两处规则必须保持一致，否则仍会出现"切分认为是文本、
-     * 渲染认为是公式"的错位。占位符带每次渲染的随机前缀，正文无法伪造。
+     * 先按 parseInline 的规则保护行内代码与行内公式，再处理普通文字里的 \|。
+     * 切分后还原这些片段。占位符带随机前缀，正文无法伪造。
      *
      * @param string $row 原始表格行
      * @return array 单元格数组
      */
     private static function splitTableRow($row)
     {
+        $spans = array();
+        $prefix = '@@CBTBL' . bin2hex(random_bytes(8)) . '_';
+        $stash = function ($text) use (&$spans, $prefix) {
+            $spans[] = $text;
+            return $prefix . (count($spans) - 1) . '@@';
+        };
+        // 代码先于公式，代码内的 $ 不参与公式匹配。
+        foreach (array(self::INLINE_CODE_PATTERN, self::INLINE_MATH_PATTERN) as $pattern) {
+            $row = preg_replace_callback($pattern, function ($m) use ($stash) {
+                return $stash($m[0]);
+            }, $row);
+        }
+        // 只解开普通单元格文字的转义，保留 TeX 中有专门含义的 \|。
+        $row = preg_replace_callback('/(\\\\+)\|/', function ($m) use ($stash) {
+            if (strlen($m[1]) % 2 === 0) {
+                return $m[0];
+            }
+            return substr($m[1], 0, -1) . $stash('|');
+        }, $row);
+
         $row = trim($row);
         if (strpos($row, '|') === 0) {
             $row = substr($row, 1);
         }
         if (substr($row, -1) === '|') {
             $row = substr($row, 0, -1);
-        }
-
-        $spans = array();
-        $prefix = '@@CBTBL' . bin2hex(random_bytes(8)) . '_';
-        // 顺序同 parseInline：代码先于公式，代码内的 $ 不参与公式匹配
-        $patterns = array(
-            '/`([^`]+)`/',
-            '/(?<![\$\\\\])\$([^\$\n]+?)\$(?!\$)/',
-        );
-        foreach ($patterns as $pattern) {
-            $row = preg_replace_callback($pattern, function ($m) use (&$spans, $prefix) {
-                $spans[] = $m[0];
-                return $prefix . (count($spans) - 1) . '@@';
-            }, $row);
         }
 
         $cells = array_map('trim', explode('|', $row));
