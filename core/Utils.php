@@ -194,7 +194,7 @@ function input_text($key, $default = '', $maxLen = 255, $source = 'request')
  *
  * @param string $key     参数名
  * @param string $default 缺省值
- * @param int    $maxLen  最大长度
+ * @param int|null    $maxLen  最大长度，null 返回全文供调用方校验
  * @return string
  */
 function input_longtext($key, $default = '', $maxLen = 200000)
@@ -204,7 +204,7 @@ function input_longtext($key, $default = '', $maxLen = 200000)
         return $default;
     }
     $value = $src[$key];
-    return mb_substr($value, 0, $maxLen);
+    return $maxLen === null ? $value : mb_substr($value, 0, $maxLen);
 }
 
 /**

@@ -4,8 +4,16 @@ defined('APP_BOOT') or exit;
 
 class PostService
 {
+    /** 比较完整编辑快照，同秒修改也能识别；阅读和置顶不影响编辑。 */
+    public static function revision(array $post, $inNav)
+    {
+        unset($post['views'], $post['is_top']);
+        ksort($post);
+        return hash('sha256', serialize(array($post, (bool) $inNav)));
+    }
+
     /** 保存正文与导航为同一提交，钩子失败不再伪装为正文保存失败。 */
-    public static function save($postId, array $data, $showInNav)
+    public static function save($postId, array $data, $showInNav, $revision = '')
     {
         Auth::require_cap('edit_posts');
         if (!DB::lock('post_navigation', 5)) {
@@ -14,7 +22,7 @@ class PostService
         }
         $isNew = (int) $postId === 0;
         try {
-            $postId = DB::transaction(function () use ($postId, &$data, $showInNav, $isNew) {
+            $postId = DB::transaction(function () use ($postId, &$data, $showInNav, $isNew, $revision) {
                 $old = $isNew ? null : DB::query('posts')->where('id', '=', (int) $postId)->forUpdate()->first();
                 if (!$isNew && !$old) {
                     throw new PostWriteException('not_found');
@@ -22,10 +30,19 @@ class PostService
                 if ($old && (int) $old['author_id'] !== Auth::id() && !Auth::check_cap('edit_others_posts')) {
                     throw new PostWriteException('forbidden');
                 }
+                // 获取锁后直接读取最新导航，避免使用旧缓存。
+                $raw = DB::query('options')->where('option_key', '=', 'nav_page_ids')->value('option_value');
+                $nav = json_decode((string) $raw, true);
+                $nav = is_array($nav) ? array_map('intval', $nav) : array();
+                if ($old && !hash_equals(self::revision($old, in_array((int) $postId, $nav, true)), $revision)) {
+                    throw new PostWriteException('conflict');
+                }
                 if (Option::get('post_audit', '0') === '1' && !Auth::check_cap('moderate_posts')) {
                     // 已发布文章的文字修订沿用既有产品策略；新发布仍必须进入待审核。
                     if ($old && $old['status'] === 'published') {
-                        $data['status'] = 'published';
+                        if ($data['status'] !== 'published') {
+                            throw new PostWriteException('public_only');
+                        }
                     } elseif ($data['status'] === 'published') {
                         $data['status'] = 'pending';
                     }
@@ -38,10 +55,6 @@ class PostService
                 } else {
                     DB::update('posts', $data, array('id' => (int) $postId));
                 }
-                // 等锁前的 Option 缓存可能已过期，这里直接读取最新导航。
-                $raw = DB::query('options')->where('option_key', '=', 'nav_page_ids')->value('option_value');
-                $nav = json_decode((string) $raw, true);
-                $nav = is_array($nav) ? array_map('intval', $nav) : array();
                 $nav = array_values(array_diff($nav, array((int) $postId)));
                 if (!empty($data['is_page']) && $showInNav) {
                     $nav[] = (int) $postId;
