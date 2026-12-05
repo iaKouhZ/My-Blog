@@ -117,45 +117,14 @@ class AdminPost
         $title = input_text('title', '', 255, 'post');
         $slug = input_slug('slug', '', 'post');
         $categoryId = input_int('category_id', 0, 'post');
-        $content = input_longtext('content', '');
+        $content = input_longtext('content', null, null);
+        if ($content !== null) {
+            $content = str_replace("\r\n", "\n", $content);
+        }
         $excerpt = input_text('excerpt', '', 500, 'post');
         $cover = input_text('cover', '', 255, 'post');
         $status = input_enum('status', array('draft', 'pending', 'published'), 'draft', 'post');
         $isPage = input_int('is_page', 0, 'post') === 1 ? 1 : 0;
-
-        if ($title === '') {
-            flash_set('error', admin_t('admin.post.title_required'));
-            redirect(site_base_admin('post/edit' . ($id > 0 ? '&id=' . $id : '')));
-        }
-
-        // 封面与头像同一口径：仅允许站内 uploads/ 下相对路径且扩展名须为图片白名单
-        // （与上传口径一致），拒绝 .. 防路径穿越与站外引用
-        if ($cover !== ''
-            && (strpos($cover, '..') !== false
-                || !preg_match('#^uploads/[A-Za-z0-9/._-]+\.(jpe?g|png|webp|gif)$#i', $cover))
-        ) {
-            flash_set('error', admin_t('admin.post.cover_invalid'));
-            redirect(site_base_admin('post/edit' . ($id > 0 ? '&id=' . $id : '')));
-        }
-
-        // slug 不得为纯数字：文章路由 /post/{key}.html 对纯数字 key 按 id 解析，
-        // 纯数字 slug 会永远被 id 查找拦截而无法访问；页面路由同库同规则，一并限制
-        if ($slug !== '' && ctype_digit($slug)) {
-            flash_set('error', admin_t('admin.post.slug_numeric'));
-            redirect(site_base_admin('post/edit' . ($id > 0 ? '&id=' . $id : '')));
-        }
-
-        // slug 唯一性校验
-        if ($slug !== '') {
-            $q = DB::query('posts')->where('slug', '=', $slug);
-            if ($id > 0) {
-                $q->where('id', '!=', $id);
-            }
-            if ($q->value('id')) {
-                flash_set('error', admin_t('admin.post.slug_taken'));
-                redirect(site_base_admin('post/edit' . ($id > 0 ? '&id=' . $id : '')));
-            }
-        }
 
         $data = array(
             'title'       => $title,
@@ -170,23 +139,80 @@ class AdminPost
             'updated_at'  => now(),
         );
 
+        $showInNav = input_int('show_in_nav', 0, 'post') === 1;
+        $revision = input_text('revision', '', 65, 'post');
+        $ajax = input_int('editor_ajax', 0, 'post') === 1;
+        $fail = static function ($key, $extra = '') use ($ajax, $id, $data, $revision, $showInNav) {
+            $message = admin_t($key) . $extra;
+            if ($ajax) {
+                json_out(array('saved' => false, 'message' => $message));
+            }
+            // 普通表单提交同样保留输入和原版本，不能用最新版本替换冲突令牌。
+            $old = $id ? DB::query('posts')->where('id', '=', $id)->first() : null;
+            if ($old && (int) $old['author_id'] !== Auth::id() && !Auth::check_cap('edit_others_posts')) {
+                Admin::forbidden();
+            }
+            Admin::render(admin_t($id ? 'admin.post.edit_title' : 'admin.post.add'), 'post_edit', array(
+                'post' => $old, 'submitted' => array_merge($data, array('id' => $id)),
+                'revision' => $revision, 'saveError' => $message, 'inNav' => $showInNav,
+                'categories' => DB::query('categories')->orderBy('sort', 'ASC')->select(),
+                'postAudit' => Option::get('post_audit', '0') === '1',
+            ));
+        };
+        if ($content === null) {
+            return $fail('admin.post.save_failed');
+        }
+        $excess = mb_strlen($content, 'UTF-8') - 200000;
+        if ($excess > 0) {
+            return $fail('admin.post.too_long', ' ' . $excess);
+        }
+        if ($title === '') {
+            return $fail('admin.post.title_required');
+        }
+
+        // 封面与头像同一口径：仅允许站内 uploads/ 下相对路径且扩展名须为图片白名单
+        // （与上传口径一致），拒绝 .. 防路径穿越与站外引用
+        if ($cover !== ''
+            && (strpos($cover, '..') !== false
+                || !preg_match('#^uploads/[A-Za-z0-9/._-]+\.(jpe?g|png|webp|gif)$#i', $cover))
+        ) {
+            return $fail('admin.post.cover_invalid');
+        }
+
+        // slug 不得为纯数字：文章路由 /post/{key}.html 对纯数字 key 按 id 解析，
+        // 纯数字 slug 会永远被 id 查找拦截而无法访问；页面路由同库同规则，一并限制
+        if ($slug !== '' && ctype_digit($slug)) {
+            return $fail('admin.post.slug_numeric');
+        }
+
+        // slug 唯一性校验
+        if ($slug !== '') {
+            $q = DB::query('posts')->where('slug', '=', $slug);
+            if ($id > 0) {
+                $q->where('id', '!=', $id);
+            }
+            if ($q->value('id')) {
+                return $fail('admin.post.slug_taken');
+            }
+        }
+
         try {
-            PostService::save($id, $data, input_int('show_in_nav', 0, 'post') === 1);
+            PostService::save($id, $data, $showInNav, $revision);
         } catch (PostWriteException $ex) {
             if ($ex->getMessage() === 'forbidden') {
                 Admin::forbidden();
             }
-            flash_set('error', admin_t($ex->getMessage() === 'busy' ? 'admin.common.busy' : 'admin.post.not_found'));
-            redirect(site_base_admin('post/list'));
+            $errors = array('busy' => 'admin.common.busy', 'conflict' => 'admin.post.conflict',
+                'public_only' => 'admin.post.public_only');
+            return $fail($errors[$ex->getMessage()] ?? 'admin.post.not_found');
         } catch (PDOException $ex) {
-            if ((string) $ex->getCode() === '23000') {
-                flash_set('error', admin_t('admin.post.slug_taken'));
-                redirect(site_base_admin('post/edit' . ($id > 0 ? '&id=' . $id : '')));
-            }
-            throw $ex;
+            return $fail((int) ($ex->errorInfo[1] ?? 0) === 1062 ? 'admin.post.slug_taken' : 'admin.post.save_failed');
         }
 
         flash_set('success', admin_t('admin.post.saved'));
+        if ($ajax) {
+            json_out(array('saved' => true));
+        }
         redirect(site_base_admin('post/list'));
     }
 
