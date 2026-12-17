@@ -6,6 +6,10 @@ defined('APP_BOOT') or exit;
 $vditorAvailable = is_file(APP_ROOT . '/assets/vendor/vditor/dist/index.min.js');
 // Vditor 界面语言白名单映射：dist/js/i18n 仅本地化 zh_CN/en_US 两包，其余回退中文
 $vditorLang = in_array(Lang::code(), array('zh_CN', 'en_US'), true) ? Lang::code() : 'zh_CN';
+$original = $post;
+$revision = $revision ?? ($post ? PostService::revision($post, $inNav) : '');
+$direct = $postAudit && !Auth::check_cap('moderate_posts') && $post && $post['status'] === 'published';
+$post = $submitted ?? $post;
 // 新建文章默认直接发布；审核开关开启且无审核权限时默认提交审核
 if ($post) {
     $currentStatus = $post['status'];
@@ -20,8 +24,9 @@ if ($postAudit) {
     } else {
         $statusOptions['pending'] = admin_t('admin.post.opt_submit_review');
     }
-    if ($currentStatus === 'published' && Auth::check_cap('moderate_posts')) {
-        $statusOptions['published'] = admin_t('admin.post.opt_publish');
+    if ($direct) {
+        $currentStatus = 'published';
+        $statusOptions = array('published' => admin_t('admin.post.opt_publish'));
     }
 } else {
     $statusOptions['published'] = admin_t('admin.post.opt_publish');
@@ -35,6 +40,13 @@ $isPageOn = $post && (int) $post['is_page'] === 1;
 <div class="card">
 <form method="post" action="<?php echo e(site_base_admin('post/save')); ?>" class="layui-form v-form">
     <?php echo Csrf::field(); ?>
+    <input type="hidden" name="revision" value="<?php echo e($revision); ?>">
+    <div id="postError" role="alert" tabindex="-1" <?php echo isset($saveError) ? '' : 'hidden'; ?>>
+        <strong><?php echo e($saveError ?? ''); ?></strong>
+        <?php if (!empty($post['id'])): ?>
+        <a target="_blank" rel="noopener" href="<?php echo e(site_base_admin('post/edit&id=' . (int) $post['id'])); ?>"><?php echo e(admin_t('admin.post.latest')); ?></a>
+        <?php endif; ?>
+    </div>
     <input type="hidden" name="id" value="<?php echo $post ? (int) $post['id'] : 0; ?>">
 
     <div class="layui-form-item">
@@ -81,10 +93,10 @@ $isPageOn = $post && (int) $post['is_page'] === 1;
         </div>
     </div>
 
-    <?php do_action('post_edit_fields', $post); /* 插件注入点：文章表单扩展字段（新建时 $post 为 null），输出需自带 .form-row 结构并自行转义 */ ?>
+    <?php do_action('post_edit_fields', $original); /* 插件注入点：文章表单扩展字段（新建时 $post 为 null），输出需自带 .form-row 结构并自行转义 */ ?>
 
     <?php if ($postAudit && !Auth::check_cap('moderate_posts')): ?>
-    <div class="form-hint" style="margin-bottom:10px"><?php echo e(admin_t('admin.post.audit_hint')); ?></div>
+    <div class="form-hint" style="margin-bottom:10px"><?php echo e(admin_t($direct ? 'admin.post.public_only' : 'admin.post.audit_hint')); ?></div>
     <?php endif; ?>
 
     <div class="layui-form-item">
@@ -117,9 +129,18 @@ $isPageOn = $post && (int) $post['is_page'] === 1;
         </div>
     </div>
 
-    <button class="layui-btn" type="submit"><i class="layui-icon layui-icon-ok"></i> <?php echo e(admin_t('admin.common.save')); ?></button>
+    <button class="layui-btn" type="submit"><i class="layui-icon layui-icon-ok"></i> <?php echo e(admin_t($direct ? 'admin.post.save_public' : 'admin.common.save')); ?></button>
     <a class="layui-btn layui-btn-primary" href="<?php echo e(site_base_admin('post/list')); ?>"><?php echo e(admin_t('admin.common.back')); ?></a>
 </form>
+<script>
+window.postSaveConfig = <?php echo json_out_script(array(
+    'base' => Router::base(), 'user' => Auth::id(), 'list' => site_base_admin('post/list'),
+    'failed' => admin_t('admin.post.save_failed'), 'restore' => admin_t('admin.post.restore_local'),
+    'storage' => admin_t('admin.post.storage_failed'), 'conflict' => admin_t('admin.post.conflict'),
+    'submitted' => isset($submitted),
+)); ?>;
+</script>
+<script src="<?php echo e(assets_url('admin/post-save.js')); ?>"></script>
 </div>
 
 <?php if ($vditorAvailable): ?>
@@ -135,6 +156,7 @@ $isPageOn = $post && (int) $post['is_page'] === 1;
 })();
 (function () {
     var area = document.getElementById('contentArea');
+    if (!window.Vditor) { area.hidden = false; return; }
     // 明暗联动：head 内联脚本已在渲染前应用 darkmode 类，此处读取即可；
     // 运行时切换由 admin.js 的 applyDarkMode 调 setTheme 同步
     var isDark = document.documentElement.classList.contains('darkmode');
@@ -202,12 +224,6 @@ $isPageOn = $post && (int) $post['is_page'] === 1;
         // 编辑器就绪（含样式应用）后显示编辑区，消除加载期的无样式闪现
         after: function () {
             document.getElementById('vditor').style.visibility = 'visible';
-        }
-    });
-    // 提交前确保内容同步
-    area.form.addEventListener('submit', function () {
-        if (window.cbVditor && window.cbVditor.getValue) {
-            area.value = window.cbVditor.getValue();
         }
     });
 })();
